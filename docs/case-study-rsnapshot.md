@@ -208,6 +208,53 @@ Three things worth recording:
 * **`policies/rsnapshot.json` now enforces `max_file_lines: 6000`** — a ratchet
   the script has to stay under. Each module that moves out lowers it.
 
+## Module split, waves 2 and 3: config, lock, diff, upgrade
+
+| Wave | Modules | Script after |
+| --- | --- | --- |
+| 1 | `State`, `Log`, `Display`, POD out | 7,457 → 5,921 |
+| 2 | `Config::Parser`, `Config::Options`, `Config::Error`, `Config::Directives` + 5 handler modules, `Config::Upgrade` | → 4,817 |
+| 3 | `Lock`, `Diff` (diff + du), `Command` (arg splitting) | → 4,112 |
+
+`rsnapshot-program.pl` is **4,112 lines**; the library is **20 modules, ~2,900
+lines** (plus the 4 vendored `Agentic::*` files).
+
+The strict lib profile rejected two entire first shapes of the move (15
+violations in wave 2: two 350-line handler files, six 30-56 line directive
+handlers, complexity 10-14 in three parsers; eight violations in wave 3), and
+each rejection produced a better decomposition: `_parse_config_line` +
+`_dispatch_directive` instead of a 167-line parse loop, one shared
+`_cfg_directive_file_list` for `include_file`/`exclude_file`, a small validator
+helper per directive, and a transitional policy
+(`policies/rsnapshot-legacy.json`, same bans, looser size limits) for the three
+moved-legacy modules until they are tidied.
+
+### Two defects this wave surfaced
+
+* **`copy_symlink` had been deleted** by an earlier commit whose edit replaced
+  the whole subroutine with a required helper call. Nothing in 78 subtests
+  copies a symlink, so the suite stayed green with a missing function. Restored
+  from the parent commit.
+* **`lib/Rsnapshot/` was never committed.** Upstream's `.gitignore` has an
+  unanchored `rsnapshot` entry for the built script; on a case-insensitive
+  filesystem that also matches the directory `lib/Rsnapshot/`, so every module
+  written in waves 1-3 was silently ignored by git while the main script's call
+  sites were committed. Anchored the two patterns (`/rsnapshot`,
+  `/rsnapshot-diff`) and committed the 20 modules.
+
+### What is left
+
+Wave 4 (the `Rotate` family, ~700 lines, and `Backup::Rsync`/`Backup::Copy`,
+~1,600 lines) was attempted and reverted: the per-module rewrite pass that
+qualifies calls with `$state` also rewrote function names *inside string
+literals* (`"Warning! sync_cp_src_dest(...)"` became `"Warning!
+sync_cp_src_dest( $state, ...)"`). The fix is mechanical but has to be done
+with a token-aware rewrite (PPI) rather than regexes, and with a test run
+between each module. That is the next piece of work; the remaining 4,112 lines
+are those two families, `validate_config_file` + helpers, the LVM helpers and
+the CLI, and the script then holds the bootstrap, the state object and the main
+flow.
+
 ## What the guard rails actually caught
 
 | Event | Which rule | What it changed |
