@@ -100,7 +100,7 @@ agentic-perl/
 ├── templates/              a project skeleton: WHY.md, HOW.md, policy, lib, bin, t
 ├── examples/logstats/      working application: access-log summariser with contracts + capabilities
 ├── benchmarks/             three tasks x three conditions, harness, results
-├── docs/rationale.md       the argument: why Perl, token efficiency, stability, where to use it
+├── docs/                   rationale.md (the argument) · case-study-rsnapshot.md (a real repo under the profile)
 ├── t/                      the test suite of the modules themselves
 ├── cpanfile  Makefile      dependencies and shortcuts
 ```
@@ -184,6 +184,18 @@ make check                 # lint + tests
 
 Optional and complementary: `Perl::Critic` (its policy set overlaps this one),
 `Perl::Tidy` (canonical formatting), `Devel::Cover`.
+
+## Case study: rsnapshot
+
+[`docs/case-study-rsnapshot.md`](docs/case-study-rsnapshot.md) applies the profile
+to [rsnapshot](https://github.com/rsnapshot/rsnapshot): a 7,853-line single-script
+backup tool with 43 open issues and 12 open PRs. Three waves — a ratchet policy,
+process execution moved into one audited module, 21 pure predicates extracted,
+and the 13 duplicated `cmd_*` config blocks replaced by a table — took the
+script from 68 strict-rule violations to 55 (all of them size metrics),
+extracted 673 lines into four modules, and grew the regression suite from 63 to
+72 subtests, green at every commit. Two bugs in this toolkit and one
+over-strict contract were found by doing it.
 
 ## Design rules worth keeping
 

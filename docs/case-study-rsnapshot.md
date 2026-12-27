@@ -1,0 +1,235 @@
+# Case study: bringing rsnapshot under the Agentic Perl profile
+
+[rsnapshot](https://github.com/rsnapshot/rsnapshot) is a widely used filesystem
+snapshot utility: 7,853 lines in one Perl script (`rsnapshot-program.pl`) plus
+four helper scripts, a 17-file `t/` regression suite, 43 open issues and 12
+open PRs. It is exactly the shape of code the Agentic Perl argument is about —
+valuable, stable, text-and-process heavy Perl that no one wants to rewrite, and
+that is hard to change safely.
+
+This is the record of the first three waves of bringing it under the profile.
+The work lives on the `agentic-perl` branch of a local clone
+(`~/git/riunx/public/rsnapshot`); every number below is reproducible with
+`dev/agentic-gate` and the measurement command in the last section.
+
+## Safety net first
+
+The repository builds with autotools (`autogen.sh`, `configure`, `make test`).
+`automake` is not installed on the development machine, so the first commit is
+`dev/run-tests.sh`: the same `@VAR@` substitutions as `autogen.sh` +
+`configure`, then `Test::Harness` over `t/*/*.t`. It runs the whole suite in
+about 4 seconds:
+
+```
+Files=17, Tests=63, 4 wallclock secs
+Result: PASS
+```
+
+Without that, nothing below would be honest.
+
+## The gate and the ratchet
+
+`dev/agentic-gate` runs two policy passes and the regression suite:
+
+| Pass | Policy | Scope |
+| --- | --- | --- |
+| scripts | `policies/rsnapshot.json` | `rsnapshot-program.pl`, `rsnapshot-diff.pl` |
+| library | `policies/rsnapshot-lib.json` | `lib/Rsnapshot/**` (new modules) |
+| tests | `dev/run-tests.sh` | `t/*/*.t` |
+
+The ratchet rule: a policy may only enforce what the code already satisfies.
+Wave 0 turned on every rule the scripts already passed and left `system_exec`
+and `backtick` off with a written reason. Wave 1 removed the violations and the
+same commit flipped both rules to `1`. From then on, a new `system(` call in
+the monolith fails the gate.
+
+New modules are held to the strict profile from the start: `Agentic::Strict`
+required, all construct bans, `Agentic::Contract` on entry points, subroutines
+under 30 lines, files under 300 lines.
+
+## What changed
+
+| | master | `agentic-perl` branch |
+| --- | --- | --- |
+| `rsnapshot-program.pl` | 7,853 lines | 7,386 lines |
+| Policy violations under the full strict rules | 68 | 55 |
+| `system()` call sites in the script | 13 | 0 |
+| Construct-ban violations in the script | 13 | 0 |
+| New modules | — | 4 files, 673 lines |
+| Regression tests | 17 files / 63 subtests | 18 files / 72 subtests |
+| `parse_config_file` | 1,016 lines, complexity 199 | 844 lines, complexity 159 |
+
+### Wave 0 — gate green (`2e84b66`)
+
+Vendored `lib/Agentic/*`, wrote both policies, added `dev/agentic-gate`. The
+only code change needed to make the first pass green was `use warnings;` in
+`rsnapshot-diff.pl`, which had relied on the `-w` shebang switch.
+
+### Wave 1 — process execution in one module (`fee4831`)
+
+The 13 `system()` call sites became `Rsnapshot::Command::run()` and
+`Rsnapshot::Command::shell()`:
+
+* `run($program, \@args, \%opts)` forks and execs with an argument list. No
+  shell, so no word splitting and no quoting to get wrong. Every command built
+  from config values uses it: rsync via rsnapshot-diff, `cp -al`, `rm -rf`, du,
+  logger, lvcreate/lvremove/mount/umount.
+* `shell($command_line, \%opts)` runs `/bin/sh -c` and exists only for the
+  directives the documentation defines as shell command lines: `cmd_preexec`,
+  `cmd_postexec`, and `backup_script` entries, which may carry arguments.
+* The LVM snapshot create/delete sites used `system(join " ", @cmd_stack,
+  ">/dev/null")` only to append a redirect. They now call `run()` with
+  `stdout_null => 1`, which removes the shell from the LVM path as well.
+
+Both return the raw wait status like `system()`, so `get_retval()` and the
+existing `!= 0` checks are untouched.
+
+This is the wave that matters for the backlog: `#327` (rsync_long_args quotes
+not preserved), `#345` (filename with newline), `#165` (backup dir with
+spaces), `#350` (`cp -al` failure) are all the shell-string class, and the
+policy now makes a new instance of that class a build failure.
+
+### Wave 2 — pure predicates and path helpers (`02835c6`)
+
+21 subroutines that touch nothing but their arguments left the monolith, split
+by concern:
+
+* `Rsnapshot::Value` (134 lines) — `is_valid_loglevel`,
+  `is_valid_rsync_numtries`, `is_integer`, `is_boolean`, `is_comment`,
+  `is_blank`, `is_valid_rsync_short_args`.
+* `Rsnapshot::Path` (287 lines) — `is_ssh_path`, `is_cwrsync_path`,
+  `is_anon_rsync_path`, `is_linux_lvm_path`, `is_real_local_abs_path`,
+  `is_valid_local_abs_path`, `is_valid_local_non_abs_path`,
+  `is_directory_traversal`, `is_file`, `is_directory`, `is_valid_script`,
+  `remove_trailing_slash`, `normalize_dest_file_path_part`, `get_perms`.
+
+About 90 call sites in the monolith were qualified. The first attempt put all
+21 into one `Rsnapshot::Validate` module (357 lines) and the policy rejected
+it: `max_file_lines: file is 357 lines, limit is 300 lines`. The split by
+concern is the result of that failure, not a design that was obvious in
+advance.
+
+### Wave 3 — the command directives as a table (`0035a2c`)
+
+The thirteen `cmd_*` / `linux_lvm_cmd_*` branches inside `parse_config_file`
+were copies of the same twelve lines: trim the value, check `-f`/`-x`/absolute
+(or validate it as a script), assign to `%config_vars`, set `$line_syntax_ok`.
+They are now three shapes (`executable`, `script`, `script_args`) in
+`Rsnapshot::Config::Commands`, with the original error texts preserved.
+
+* `parse_config_file`: 1,016 → 844 lines, complexity 199 → 159.
+* Adding a command directive is a row in `%KIND` instead of a copied block.
+* New test `t/config_commands` (9 subtests) covers the table: valid
+  directives, a non-executable path, a relative path with the absolute-path
+  hint, the LVM script directives, `cmd_preexec` with arguments. The LVM
+  command directives had no test coverage at all before this.
+
+## What the guard rails actually caught
+
+| Event | Which rule | What it changed |
+| --- | --- | --- |
+| `Rsnapshot::Validate` came out at 357 lines | `max_file_lines` | forced the split into `Value` and `Path` |
+| `parse_config_file` at 1,016 lines / complexity 199 | `max_sub_lines`, `max_complexity`, `max_nesting` | gave waves 1–3 an objective target and a before/after number |
+| 13 duplicated `cmd_*` blocks | `max_sub_lines` on `parse_config_file` | became a table plus 9 new tests |
+| `is_valid_script()` called with one argument at four LVM sites | `Agentic::Contract` arity check | the output-reference argument is now declared `Optional[ScalarRef]` |
+| `system(join " ", @cmd_stack, ">/dev/null")` | `system_exec` | removed the shell from the LVM path |
+| A new `system()` or backtick in the script | `system_exec`, `backtick` | fails the gate (enforced since wave 1) |
+
+## What the exercise found in the tooling
+
+Three things about Agentic Perl itself, all found by using it on real code:
+
+1. **`require 5.012000;` was reported as a dynamic require.** The rule now skips
+   includes that carry a version (fixed in `agentic-perl` `d37093c`, with a
+   test).
+2. **Contracts had no optional positional arguments.** `Command::shell($cmd)`
+   needed a one-argument form with an optional options hash. Contracts now
+   accept a call with trailing `Optional[T]` arguments omitted and report the
+   range (`expected 1..2 arguments, got 0`) (`feat(contract)` in
+   `agentic-perl`).
+3. **A contract can be stricter than the code it documents.** Four LVM call
+   sites omit `is_valid_script`'s output reference; on master that works
+   because an lvalue dereference of `undef` autovivifies. The contract turned
+   it into a hard error, which is how the omission became visible — the fix was
+   to declare the argument optional, not to add the argument everywhere.
+
+## What is left
+
+55 metric violations remain in `rsnapshot-program.pl`. The largest:
+
+```
+parse_config_file                 844 lines   complexity 159
+validate_config_file              233 lines   complexity  41
+sync_cp_src_dest                  220 lines   complexity  41
+exec_backup_script                181 lines   complexity  28
+handle_interval                   162 lines   complexity  24
+show_rsnapshot_diff               145 lines   complexity  25
+rotate_higher_interval            133 lines   complexity  18
+```
+
+They are not blocked by tooling, they are blocked by a design decision: these
+subroutines share about 300 references to `%config_vars` and a dozen file-level
+flags. Extract them and the state has to be passed explicitly or wrapped in an
+object, which is a different change from "move the function". The next two
+waves, in order:
+
+* **Wave 4 — `Rsnapshot::Config`.** Move `parse_config_file` and
+  `validate_config_file` behind a config object, keeping the directive table
+  approach from wave 3 and extending it to the remaining 27 directives
+  (`snapshot_root`, `interval`/`retain`, `backup`, `backup_script`,
+  `backup_exec`, the include/exclude family, ...). This is the big one.
+* **Wave 5 — the snapshot and rotation logic.** `sync_cp_src_dest`,
+  `native_cp_al`, `rotate_*`, `handle_interval`, `backup_lowest_interval`.
+  These need the suite, plus new tests for the behaviour the suite does not
+  cover.
+
+Open items that the case study does **not** solve:
+
+* **Packaging.** `rsnapshot-program.pl` now loads modules from `lib/` next to
+  itself (`use FindBin; use lib ...`), which works in a checkout. Installing
+  `lib/Rsnapshot` and `lib/Agentic` alongside the script belongs in the
+  packaging work (upstream issue `#379`).
+* **No hardware coverage.** The command-layer change is verified by the 72
+  tests, none of which run lvcreate, lvremove, mount or umount. A behaviour
+  change in the LVM path would not be caught here.
+* **`utils/` and `t/` are outside the profile.** `utils/rsnapreport.pl` still
+  uses two `format` declarations; the test scripts legitimately use shell
+  operators and are excluded.
+* **Upstream.** Nothing has been sent upstream. The three refactor commits are
+  independent of the vendored modules and could be proposed as PRs.
+
+## Reproduce it
+
+```sh
+cd ~/git/riunx/public/rsnapshot
+git checkout agentic-perl
+
+dev/agentic-gate            # two policy passes + the regression suite
+dev/run-tests.sh oracle     # a single test by name
+
+# before/after measurement of the monolith under the full strict rules
+for rev in master agentic-perl; do
+  git show $rev:rsnapshot-program.pl > /tmp/m-$rev.pl
+done
+perl -Ilib -MAgentic::Architecture -e '
+  for my $rev (qw(master agentic-perl)) {
+    my $rules = Agentic::Architecture->default_rules;
+    $rules->{require_use} = ["strict","warnings"];
+    $rules->{forbid_modules} = [];
+    my $a = Agentic::Architecture->new(
+        policy => { name => "measure", rules => $rules } );
+    my @v = $a->check_file("/tmp/m-$rev.pl");
+    my %c; $c{$_->{rule}}++ for @v;
+    printf "%-13s violations=%d  %s\n", $rev, scalar @v,
+        join( ", ", map { "$_:$c{$_}" } sort keys %c );
+  }'
+```
+
+## Reading
+
+The interesting result is not the line count. It is that three of the four
+waves were driven by a number the tooling produced — 357 lines, 1,016 lines,
+13 copies of the same block, an arity mismatch — and that after each of them
+the regression suite was still green, in seconds, without a human reading 7,853
+lines. That is the property an agent needs in order to be allowed to touch this
+kind of code.
