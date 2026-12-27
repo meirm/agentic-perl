@@ -408,6 +408,7 @@ sub _check_constructs {
         for my $inc ( @{ $doc->find('PPI::Statement::Include') || [] } ) {
             next unless ( $inc->type // '' ) eq 'require';
             next if defined $inc->module && length $inc->module;
+            next if defined $inc->version && length $inc->version;    # require 5.012000;
             push @v, $self->_violation( $file, $inc->line_number, 'dynamic_require',
                 'dynamic require is forbidden; declare dependencies with use' );
         }

@@ -58,6 +58,8 @@ subtest 'other forbidden constructs' => sub {
         ['dynamic_require'], 'dynamic require flagged';
     is rules_hit('use strict; use warnings; use Data::Dumper;', { dynamic_require => 1 }),
         [], 'static use is fine';
+    is rules_hit('require 5.012000; use strict; use warnings;', { dynamic_require => 1 }),
+        [], 'a version require is not a dynamic require';
     is rules_hit('use strict; use warnings; no strict "refs";', { no_strict => 1 }),
         ['no_strict'], 'no strict flagged';
     is rules_hit('use strict; use warnings; no warnings;', { no_strict => 1 }),
