@@ -181,6 +181,33 @@ Three defects were found while doing it, none of them by reading the code:
 
 Suite at the end of this wave: 19 files, 78 subtests, all passing.
 
+## Module split, wave 1: POD, state, logging
+
+With complexity and nesting clean, the line-count split started.
+
+| Step | Effect |
+| --- | --- |
+| POD → `docs/rsnapshot.pod` (1,259 lines), `Makefile.am` builds the man page from it | `rsnapshot-program.pl` 7,457 → 6,197 lines |
+| `Rsnapshot::State` | the config hash plus *references* to the flags the script still owns, so no assignment had to be rewritten |
+| `Rsnapshot::Log` (257 lines) | `print_*`, `log_*`, `syslog_*`, `raise_*`, each taking the state first |
+| `Rsnapshot::Display` (79 lines) | `print_cmd`, `wrap_cmd`, `get_current_date` |
+
+`rsnapshot-program.pl` is **5,921 lines**; the library is 6 modules, 1,104 lines.
+
+Three things worth recording:
+
+* **The strict profile rejected the first shape.** Moving the logging family in
+  one file produced `Log.pm` at 342 lines with `print_err` (37), `log_msg` (36),
+  `syslog_msg` (31) and `wrap_cmd` (62 lines, cc 9) over the limits. The fix was
+  not a raised limit: `_print_run_string_banner`, `_append_to_logfile`,
+  `_run_logger` and a separate `Display` module. The policy shaped the module,
+  it did not merely audit it.
+* **`wrap_cmd` had an off-by-one after the rewrite** (`length($outstr)` instead
+  of `+ 1` for the trailing space), which moved a line break into an error
+  message and failed exactly one subtest. Caught by `t/config_commands`.
+* **`policies/rsnapshot.json` now enforces `max_file_lines: 6000`** — a ratchet
+  the script has to stay under. Each module that moves out lowers it.
+
 ## What the guard rails actually caught
 
 | Event | Which rule | What it changed |
