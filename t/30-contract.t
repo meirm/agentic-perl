@@ -64,6 +64,21 @@ subtest 'argument type violation carries a structured error' => sub {
     like "$err", qr/at t\/30-contract\.t line \d+/, 'message contains the call site';
 };
 
+subtest 'optional positional argument may be omitted' => sub {
+    fun with_tail => (
+        args    => [ Str, Optional [Int] ],
+        returns => Str,
+        code    => sub ( $name, $count ) {
+            return defined $count ? "$name x$count" : "$name once";
+        },
+    );
+
+    is with_tail('job'),        'job once', 'trailing Optional[Int] omitted';
+    is with_tail( 'job', 3 ),   'job x3',   'trailing Optional[Int] supplied';
+    like dies { with_tail() },      qr/expected 1\.\.2 arguments, got 0/, 'too few arguments';
+    like dies { with_tail('a', 1, 2) }, qr/expected 1\.\.2 arguments, got 3/, 'too many arguments';
+};
+
 subtest 'arity violation' => sub {
     my $err = dies { slugify() };
     is $err->phase, 'arity', 'phase is arity';
