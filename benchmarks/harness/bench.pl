@@ -65,6 +65,7 @@ Options:
                        invoking pi (used to validate the harness and to record
                        the reference solutions)
   --keep               keep the work directories after the run
+  (raw Pi event streams are saved next to the results file in <out>.streams/)
   -h, --help           this message
 USAGE
     exit 0;
@@ -90,6 +91,10 @@ for my $condition (@conditions) {
 
 make_path($work);
 
+my $stream_dir = "$out.streams";
+$stream_dir =~ s/\.jsonl\.streams\.jsonl\z/.streams/;
+$stream_dir =~ s/\.jsonl\z/.streams/;
+
 my $json = JSON::PP->new->canonical->pretty;
 my @records;
 
@@ -105,6 +110,7 @@ for my $task (@tasks) {
                 work      => $work,
                 fixture   => $fixture,
                 keep      => $keep,
+                stream_dir => $stream_dir,
             );
             push @records, $record;
 
@@ -166,10 +172,11 @@ sub run_trial {
         },
     );
 
-    my ( $wall, $exit_code, $timed_out, $stream, $tokens, $turns, $tool_calls, $cost )
+    my ( $wall, $exit_code, $timed_out, $stream, $tokens, $turns, $tool_calls, $cost, $errors, $aborted )
         = $opt{fixture}
-        ? ( 0, 0, 0, '', { input => 0, output => 0, cache_read => 0, cache_write => 0, total => 0 }, 0, 0, 0 )
-        : invoke_agent( $cap, $ws, $task, $condition, \%opt );
+        ? ( 0, 0, 0, '', { input => 0, output => 0, cache_read => 0, cache_write => 0, total => 0 }, 0, 0, 0, 0, 0 )
+        : invoke_agent( $cap, $ws, $task, $condition,
+            { %opt, stream_dir => $opt{stream_dir} } );
 
     my $acceptance = run_acceptance( $cap, $ws, $task );
     my $policy     = $condition eq 'agentic' ? run_policy( $cap, $ws ) : { violations => undef };
@@ -193,6 +200,8 @@ sub run_trial {
         cost_usd     => $cost,
         turns        => $turns,
         tool_calls   => $tool_calls,
+        stream_errors => $errors,
+        aborted      => $aborted ? JSON::PP::true() : JSON::PP::false(),
         acceptance   => $acceptance,
         policy       => $policy,
         source       => $source,
@@ -243,11 +252,20 @@ sub invoke_agent {
     my ( $status, $stream, $timed_out ) = run_with_timeout( $cap, \@command, $opt->{timeout} );
     my $wall = time() - $start;
 
-    my ( $tokens, $turns, $tool_calls, $cost ) = parse_stream($stream);
+    my ( $tokens, $turns, $tool_calls, $cost, $errors, $aborted ) = parse_stream($stream);
 
     write_file( "$ws/agent-stream.jsonl", $stream );
 
-    return ( $wall, $status, $timed_out, $stream, $tokens, $turns, $tool_calls, $cost );
+    # Keep the raw event stream next to the results for later diagnosis.
+    if ( defined $opt->{stream_dir} ) {
+        make_path( $opt->{stream_dir} );
+        write_file(
+            "$opt->{stream_dir}/$task-$condition-$opt->{run}.stream.jsonl",
+            $stream,
+        );
+    }
+
+    return ( $wall, $status, $timed_out, $stream, $tokens, $turns, $tool_calls, $cost, $errors, $aborted );
 }
 
 sub run_with_timeout {
@@ -296,40 +314,64 @@ sub run_with_timeout {
 sub parse_stream {
     my $stream = shift;
 
-    my $tokens = { input => 0, output => 0, cache_read => 0, cache_write => 0, total => 0 };
-    my $turns = 0;
-    my $tool_calls = 0;
-    my $cost = 0;
+    my %acc = (
+        tokens  => { input => 0, output => 0, cache_read => 0, cache_write => 0, total => 0 },
+        turns   => 0,
+        tools   => 0,
+        cost    => 0,
+        errors  => 0,
+        aborted => 0,
+    );
 
+    for my $event ( _stream_events($stream) ) {
+        my $type = $event->{type} // '';
+        $acc{turns}++ if $type eq 'turn_end';
+        $acc{tools}++ if $type eq 'tool_execution_start';
+        $acc{errors}++ if $type eq 'message_update' && _inner_type($event) eq 'error';
+        $acc{aborted} = 1 if $type eq 'agent_settled' && $event->{aborted};
+        _add_usage( \%acc, $event ) if $type eq 'message_end';
+    }
+
+    return (
+        $acc{tokens}, $acc{turns}, $acc{tools},
+        sprintf( '%.4f', $acc{cost} ), $acc{errors}, $acc{aborted},
+    );
+}
+
+sub _stream_events {
+    my $stream = shift;
+
+    my @events;
     for my $line ( split /\n/, $stream ) {
         next unless length $line;
         my $event = eval { JSON::PP->new->decode($line) };
-        next unless ref $event eq 'HASH';
-
-        if ( $event->{type} eq 'turn_end' ) {
-            $turns++;
-        }
-        elsif ( $event->{type} eq 'tool_execution_start' ) {
-            $tool_calls++;
-        }
-        elsif ( $event->{type} eq 'message_end' ) {
-            my $message = $event->{message} or next;
-            next unless ( $message->{role} // '' ) eq 'assistant';
-            my $usage = $message->{usage} or next;
-
-            # message_end carries the authoritative usage for that response.
-            $tokens->{input}       += $usage->{input}      // 0;
-            $tokens->{output}      += $usage->{output}     // 0;
-            $tokens->{cache_read}  += $usage->{cacheRead}  // 0;
-            $tokens->{cache_write} += $usage->{cacheWrite} // 0;
-            $tokens->{total}       += $usage->{totalTokens}// 0;
-            $cost                  += $usage->{cost}{total} // 0;
-        }
+        push @events, $event if ref $event eq 'HASH';
     }
+    return @events;
+}
 
-    $cost = sprintf '%.4f', $cost;
+sub _inner_type {
+    my $event = shift;
+    my $inner = $event->{assistantMessageEvent} || {};
+    return $inner->{type} // '';
+}
 
-    return ( $tokens, $turns, $tool_calls, $cost );
+sub _add_usage {
+    my ( $acc, $event ) = @_;
+
+    my $message = $event->{message} or return;
+    return unless ( $message->{role} // '' ) eq 'assistant';
+    my $usage = $message->{usage} or return;
+
+    my $tokens = $acc->{tokens};
+    $tokens->{input}       += $usage->{input}       // 0;
+    $tokens->{output}      += $usage->{output}      // 0;
+    $tokens->{cache_read}  += $usage->{cacheRead}   // 0;
+    $tokens->{cache_write} += $usage->{cacheWrite}  // 0;
+    $tokens->{total}       += $usage->{totalTokens} // 0;
+    $acc->{cost}           += $usage->{cost}{total} // 0;
+
+    return;
 }
 
 sub run_acceptance {

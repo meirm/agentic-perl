@@ -17,3 +17,6 @@ MYMETA.*
 .DS_Store
 *.swp
 *~
+
+# raw agent event streams (large)
+benchmarks/results/*.streams/

@@ -12,6 +12,7 @@ my $root     = '.';
 my $test_dir = 't';
 my $skip_tests = 0;
 my $skip_lint  = 0;
+my $quiet      = 0;
 my $help       = 0;
 
 GetOptions(
@@ -20,6 +21,7 @@ GetOptions(
     'tests=s'    => \$test_dir,
     'no-tests'   => \$skip_tests,
     'no-lint'    => \$skip_lint,
+    'quiet'      => \$quiet,
     'help|h'     => \$help,
 ) or exit 2;
 
@@ -36,6 +38,7 @@ Options:
   --policy NAME|FILE   policy for the lint step [default: default]
   --root DIR           project root [default: .]
   --tests DIR          test directory passed to prove [default: t]
+  --quiet              only print the summary and failures
   --no-lint            skip the lint step
   --no-tests           skip the test step
   -h, --help           this message
@@ -63,23 +66,29 @@ if ( !$skip_lint ) {
         $failed = 1;
     }
     else {
-        print "architecture ok (policy: ", $arch->name, ")\n";
+        print "architecture ok (policy: ", $arch->name, ")\n" unless $quiet;
         push @steps, [ 'architecture', 1, 'clean' ];
     }
 }
 
 if ( !$skip_tests ) {
     if ( !-d $test_dir ) {
-        print "tests: no $test_dir directory, skipped\n";
+        print "tests: no $test_dir directory, skipped\n" unless $quiet;
         push @steps, [ 'tests', 1, 'skipped (no directory)' ];
     }
     else {
-        print "tests: running prove -r $test_dir\n";
+        print "tests: running prove -r $test_dir\n" unless $quiet;
         my $pid = fork();
         if ( !defined $pid ) {
             die "agentic-check: fork failed: $!\n";
         }
         if ( !$pid ) {
+            chdir $root or exit 126;
+            if ($quiet) {
+                open my $devnull, '>', '/dev/null' or exit 127;
+                open STDOUT, '>&', $devnull;
+                open STDERR, '>&', $devnull;
+            }
             exec( 'prove', '-r', $test_dir ) or exit 127;
         }
         waitpid $pid, 0;

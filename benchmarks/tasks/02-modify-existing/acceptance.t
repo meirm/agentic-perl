@@ -140,7 +140,8 @@ subtest 'stats counts states' => sub {
     is $list_status, 0, 'list exits zero';
     my $jobs = JSON::PP->new->decode($json);
     my $pending = ( grep { $_->{state} eq 'pending' } @$jobs )[0];
-    is $stats->{oldest_pending_age_seconds}, time() - $pending->{created},
+    my $expected = time() - $pending->{created};
+    ok abs( $stats->{oldest_pending_age_seconds} - $expected ) <= 1,
         'age is computed from the created timestamp of the oldest pending job';
 };
 

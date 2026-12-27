@@ -201,6 +201,9 @@ sub check_paths {
 
     for my $path (@paths) {
         if ( -f $path ) {
+            my $rel = $self->_relative($path);
+            $rel =~ s{^\./}{};
+            next if $self->_is_excluded($rel);
             push @violations, $self->check_file($path);
             next;
         }

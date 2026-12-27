@@ -26,10 +26,10 @@ git clone <this repo> agentic-perl
 export PERL5LIB="$PWD/agentic-perl/lib"
 
 # 1. see a working application that uses all four modules
-perl -I$PERL5LIB examples/logstats/bin/logstats --root examples/logstats data/sample.log
+perl examples/logstats/bin/logstats --root examples/logstats data/sample.log
 
 # 2. run its tests and its policy
-cd agentic-perl/examples/logstats && PERL5LIB=../../lib prove -l t
+(cd examples/logstats && PERL5LIB=../../lib prove -l t)
 PERL5LIB=../../lib ../../bin/agentic-perl-lint --policy policies/logstats.json --root . lib bin t
 
 # 3. check this repository against its own policy (lint + prove)
@@ -201,11 +201,19 @@ Optional and complementary: `Perl::Critic` (its policy set overlaps this one),
 ## Status
 
 Modules, CLI tools, policies, skills, templates, example and benchmark harness
-are complete and tested (`make check`). The agent benchmark harness is complete
-but the matrix has not been run at scale: the recorded results in this repository
-are the reference-solution dry runs. If you have a model budget, running
-`benchmarks/harness/bench.pl --runs 3` and committing the JSONL is the most
-useful contribution you can make.
+are complete and tested (`make check`).
+
+The benchmark has been validated end to end with the reference solutions
+(9/9 pass, zero policy violations for the agentic ones) and piloted with one
+small free model on one task: the `baseline` run failed one clause of the spec,
+the `agentic` run was aborted by the provider once the skill context was added.
+Both are recorded in [`benchmarks/results/`](benchmarks/results/README.md) with
+the reasoning about what they do and do not show.
+
+The matrix itself — 3 tasks x 3 conditions x N runs on a capable model — is the
+open work. If you have a model budget, running
+`benchmarks/harness/bench.pl --runs 3 --model <provider/model>` and committing
+the JSONL is the most useful contribution you can make.
 
 ## License
 
