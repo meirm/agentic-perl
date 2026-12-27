@@ -1,0 +1,88 @@
+#!/usr/bin/perl
+use strict;
+use warnings;
+use FindBin ();
+use lib "$FindBin::RealBin/../lib";
+
+use File::Basename qw(basename);
+use File::Find qw(find);
+use File::Path qw(make_path);
+use File::Spec;
+use Getopt::Long qw(GetOptions);
+
+my $module   = undef;
+my $root_dir = "$FindBin::RealBin/..";
+my $help     = 0;
+
+GetOptions(
+    'module=s' => \$module,
+    'help|h'   => \$help,
+) or exit 2;
+
+if ( $help || !@ARGV ) {
+    print <<"USAGE";
+Usage: agentic-new [--module Name::Space] <directory>
+
+Copies templates/app into <directory> and renames the App:: namespace to a
+module name derived from the directory (my-service -> My::Service).
+
+Next steps:
+  cd <directory>
+  PERL5LIB=<path-to-agentic-perl>/lib prove -l t
+  PERL5LIB=<path-to-agentic-perl>/lib <path-to-agentic-perl>/bin/agentic-check --policy policies/app.json
+USAGE
+    exit( $help ? 0 : 2 );
+}
+
+my $target = shift @ARGV;
+die "agentic-new: '$target' already exists\n" if -e $target;
+
+$module //= join( '::', map { ucfirst lc } split /[^A-Za-z0-9]+/, basename($target) );
+die "agentic-new: invalid module name '$module'\n"
+    unless $module =~ /\A[A-Z][A-Za-z0-9]*(?:::[A-Z][A-Za-z0-9]*)*\z/;
+
+my $template = File::Spec->catdir( $root_dir, 'templates', 'app' );
+die "agentic-new: template not found at $template\n" unless -d $template;
+
+my $module_path = $module;
+$module_path =~ s{::}{/}g;
+
+find(
+    {
+        no_chdir => 1,
+        wanted   => sub {
+            my $src = $File::Find::name;
+            return if -d $src;
+
+            my $rel = $src;
+            $rel =~ s{^\Q$template\E/}{};
+            $rel =~ s{^lib/App\b}{lib/$module_path};
+
+            open my $in, '<', $src or die "cannot read $src: $!";
+            my $content = do { local $/; <$in> };
+            close $in;
+
+            $content =~ s/\bApp(?=::)/$module/g;
+
+            my $dst = "$target/$rel";
+            make_path( ( File::Spec->splitpath($dst) )[1] );
+            open my $out, '>', $dst or die "cannot write $dst: $!";
+            print {$out} $content;
+            close $out;
+            chmod 0755, $dst if $src =~ m{/bin/};
+        },
+    },
+    $template,
+);
+
+use Cwd qw(abs_path);
+my $agentic_lib = abs_path( File::Spec->catdir( $root_dir, 'lib' ) );
+my $agentic_bin = abs_path( File::Spec->catdir( $root_dir, 'bin' ) );
+
+print "created $target (namespace $module)\n";
+print "next:\n";
+print "  cd $target\n";
+print "  PERL5LIB=$agentic_lib prove -l t\n";
+print "  PERL5LIB=$agentic_lib $agentic_bin/agentic-check --policy policies/app.json\n";
+
+exit 0;

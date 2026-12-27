@@ -1,0 +1,31 @@
+{
+  "name": "jobq",
+  "version": 1,
+  "description": "jobq policy: agentic defaults, store layer owns the capability, CLI layer owns argument parsing.",
+  "rules": {
+    "string_eval": 1,
+    "symbolic_ref": 1,
+    "backtick": 1,
+    "shell_pipe_open": 1,
+    "two_arg_open": 1,
+    "system_exec": 1,
+    "goto": 1,
+    "tie": 1,
+    "dynamic_require": 1,
+    "format": 1,
+    "no_strict": 1,
+    "require_use": ["Agentic::Strict"],
+    "max_sub_lines": 30,
+    "max_complexity": 10,
+    "max_nesting": 3,
+    "max_file_lines": 300,
+    "forbid_modules": ["LWP", "HTTP::Tiny", "Net::*", "DBI"],
+    "layers": [
+      {
+        "path": "lib/JobQ/Cli.pm",
+        "may_use": ["JobQ::", "JSON::PP", "Types::Standard", "Type::Tiny"],
+        "forbid_modules": ["Agentic::Capability"]
+      }
+    ]
+  }
+}

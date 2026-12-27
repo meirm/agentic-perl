@@ -1,0 +1,28 @@
+#!/usr/bin/perl
+use FindBin ();
+use lib "$FindBin::RealBin/../lib";
+use Agentic::Strict;
+use Getopt::Long qw(GetOptions);
+use App::Cli;
+
+my ( $root, $name, $out, $help ) = ( '.', 'world', undef, 0 );
+
+GetOptions(
+    'root=s' => \$root,
+    'name=s' => \$name,
+    'out=s'  => \$out,
+    'help|h' => \$help,
+) or exit 2;
+
+if ($help) {
+    print "Usage: app [--root DIR] [--name NAME] [--out FILE]\n";
+    exit 0;
+}
+
+my $status = eval { App::Cli::run( { root => $root, name => $name, out => $out } ) };
+if ( my $error = $@ ) {
+    print STDERR ref $error ? "$error\n" : $error;
+    exit 1;
+}
+
+exit $status;

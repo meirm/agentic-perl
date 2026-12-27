@@ -1,0 +1,25 @@
+{
+  "name": "default",
+  "version": 1,
+  "description": "Agentic Perl default policy: no string eval, no shell, no symbolic tricks, explicit pragmas, bounded subroutines, no network modules. Layer rules are project specific and belong in the project's own policy file.",
+  "rules": {
+    "string_eval": 1,
+    "symbolic_ref": 1,
+    "backtick": 1,
+    "shell_pipe_open": 1,
+    "two_arg_open": 1,
+    "system_exec": 1,
+    "goto": 1,
+    "tie": 1,
+    "dynamic_require": 1,
+    "format": 1,
+    "no_strict": 1,
+    "require_use": ["strict", "warnings"],
+    "max_sub_lines": 60,
+    "max_complexity": 15,
+    "max_nesting": 4,
+    "max_file_lines": 600,
+    "forbid_modules": ["LWP", "LWP::*", "HTTP::Tiny", "Net::*", "IO::Socket*", "Mojo::*"],
+    "layers": []
+  }
+}

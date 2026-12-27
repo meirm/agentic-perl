@@ -1,0 +1,32 @@
+{
+  "name": "self",
+  "version": 1,
+  "description": "Policy used to lint the agentic-perl repository itself. The four enforcement modules are excluded because they are the layer that implements the bans (they necessarily contain exec, pipe opens and policy definitions). Benchmark task fixtures are excluded because tasks 02 and 03 ship intentionally non-conforming code.",
+  "rules": {
+    "string_eval": 1,
+    "symbolic_ref": 1,
+    "backtick": 1,
+    "shell_pipe_open": 1,
+    "two_arg_open": 1,
+    "system_exec": 1,
+    "goto": 1,
+    "tie": 1,
+    "dynamic_require": 1,
+    "format": 1,
+    "no_strict": 1,
+    "require_use": ["strict", "warnings"],
+    "max_sub_lines": 60,
+    "max_complexity": 15,
+    "max_nesting": 4,
+    "max_file_lines": 600,
+    "forbid_modules": ["LWP", "LWP::*", "HTTP::Tiny", "Net::*", "IO::Socket*"],
+    "allow_system_in": ["benchmarks/harness", "t/"],
+    "exclude_paths": [
+      "lib/Agentic/*.pm",
+      "benchmarks/tasks/**",
+      "t/fixtures/**",
+      "local/**"
+    ],
+    "layers": []
+  }
+}

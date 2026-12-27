@@ -1,0 +1,158 @@
+#!/usr/bin/perl
+use v5.34;
+use strict;
+use warnings;
+use autodie qw(open close rename);
+use JSON::PP ();
+use File::Path qw(make_path);
+
+my $json = JSON::PP->new->canonical;
+
+my $status = eval { main( [@ARGV] ) };
+if ( my $error = $@ ) {
+    print STDERR $error;
+    exit 2;
+}
+exit $status;
+
+sub main {
+    my ($argv) = @_;
+
+    my %opt = ( root => 'queue', state => undef );
+    my @rest;
+
+    while (@$argv) {
+        my $arg = shift @$argv;
+        if ( $arg eq '--root' ) {
+            die "jobq: --root needs a directory argument\n" unless @$argv;
+            $opt{root} = shift @$argv;
+            next;
+        }
+        if ( $arg eq '--state' ) {
+            die "jobq: --state needs a value (pending or done)\n" unless @$argv;
+            $opt{state} = shift @$argv;
+            next;
+        }
+        push @rest, $arg;
+    }
+
+    if ( defined $opt{state} && $opt{state} !~ /\A(?:pending|done)\z/ ) {
+        die "jobq: unknown state '$opt{state}' (allowed: pending, done)\n";
+    }
+
+    my $command = shift @rest;
+    die "jobq: usage: jobq [--root DIR] add <id> <payload> | list | done <id>\n"
+        unless defined $command;
+
+    make_path( $opt{root} ) unless -d $opt{root};
+
+    return dispatch( \%opt, $command, \@rest );
+}
+
+sub check_id {
+    my ($id) = @_;
+    die "jobq: invalid id '$id' (allowed: letters, digits, dot, underscore, dash)\n"
+        unless $id =~ /\A[A-Za-z0-9._-]+\z/ && $id !~ /\.\./;
+    return $id;
+}
+
+sub job_path {
+    my ( $opt, $id ) = @_;
+    return "$opt->{root}/$id.json";
+}
+
+sub read_job {
+    my ( $opt, $id ) = @_;
+    open my $fh, '<', job_path( $opt, $id );
+    my $raw = do { local $/; <$fh> };
+    close $fh;
+    return $json->decode($raw);
+}
+
+sub write_job {
+    my ( $opt, $id, $job ) = @_;
+
+    my $target = job_path( $opt, $id );
+    my $temp   = "$opt->{root}/.tmp-$$-" . int( rand(1_000_000) );
+
+    open my $fh, '>', $temp;
+    print {$fh} $json->encode($job);
+    close $fh;
+    rename $temp, $target;
+    return;
+}
+
+sub all_jobs {
+    my ($opt) = @_;
+
+    opendir my $dh, $opt->{root};
+    my @files = sort grep { /\.json\z/ } readdir $dh;
+    closedir $dh;
+
+    my @jobs = map { read_job( $opt, ( my $id = $_ ) =~ s/\.json\z//r ) } @files;
+    return sort { $a->{created} <=> $b->{created} || $a->{id} cmp $b->{id} } @jobs;
+}
+
+sub dispatch {
+    my ( $opt, $command, $rest ) = @_;
+
+    if ( $command eq 'add' ) {
+        die "jobq: usage: jobq add <id> <payload>\n" unless @$rest == 2;
+        my ( $id, $payload ) = @$rest;
+        check_id($id);
+        die "jobq: job '$id' already exists\n" if -f job_path( $opt, $id );
+        write_job(
+            $opt,
+            $id,
+            {
+                id      => $id,
+                payload => $payload,
+                state   => 'pending',
+                created => time,
+            }
+        );
+        return 0;
+    }
+
+    if ( $command eq 'list' ) {
+        my @jobs = all_jobs($opt);
+        @jobs = grep { $_->{state} eq $opt->{state} } @jobs if defined $opt->{state};
+
+        print $json->encode( \@jobs ), "\n";
+        return 0;
+    }
+
+    if ( $command eq 'stats' ) {
+        my @jobs    = all_jobs($opt);
+        my @pending = grep { $_->{state} eq 'pending' } @jobs;
+        my @done    = grep { $_->{state} eq 'done' } @jobs;
+
+        my $oldest = @pending
+            ? ( sort { $a <=> $b } map { $_->{created} } @pending )[0]
+            : undef;
+
+        print $json->encode(
+            {
+                total                      => scalar @jobs,
+                pending                    => scalar @pending,
+                done                       => scalar @done,
+                oldest_pending_age_seconds => ( defined $oldest ? time() - $oldest : undef ),
+            }
+        ), "\n";
+        return 0;
+    }
+
+    if ( $command eq 'done' ) {
+        die "jobq: usage: jobq done <id>\n" unless @$rest == 1;
+        my ($id) = @$rest;
+        check_id($id);
+        die "jobq: no such job '$id'\n" unless -f job_path( $opt, $id );
+
+        my $job = read_job( $opt, $id );
+        $job->{state} = 'done';
+        write_job( $opt, $id, $job );
+        return 0;
+    }
+
+    die "jobq: unknown command '$command'\n";
+}

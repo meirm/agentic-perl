@@ -1,0 +1,39 @@
+#!/usr/bin/perl
+use FindBin ();
+use lib "$FindBin::RealBin/../../..";       # repository root (for Agentic::*)
+use lib "$FindBin::RealBin/../lib";         # this application
+use Agentic::Strict;
+use Getopt::Long qw(GetOptions);
+use LogStats::Cli;
+
+my ( $root, $file, $out, $help ) = ( '.', undef, undef, 0 );
+
+GetOptions(
+    'root=s' => \$root,
+    'out=s'  => \$out,
+    'help|h' => \$help,
+) or exit 2;
+
+if ($help) {
+    print <<"USAGE";
+Usage: logstats [--root DIR] [--out FILE] <logfile>
+
+Summarises an nginx access log as JSON. The log file must be inside --root.
+USAGE
+    exit 0;
+}
+
+$file = shift @ARGV;
+
+if ( !defined $file ) {
+    print STDERR "logstats: missing logfile argument (try --help)\n";
+    exit 2;
+}
+
+my $status = eval { LogStats::Cli::run( { root => $root, file => $file, out => $out } ) };
+if ( my $error = $@ ) {
+    print STDERR ref $error ? "$error\n" : $error;
+    exit 1;
+}
+
+exit $status;

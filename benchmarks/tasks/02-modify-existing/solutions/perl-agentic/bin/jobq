@@ -1,0 +1,13 @@
+#!/usr/bin/perl
+use FindBin ();
+use lib "$FindBin::RealBin/../lib";
+use Agentic::Strict;
+use JobQ::Cli;
+
+my $status = eval { JobQ::Cli::main( [@ARGV] ) };
+if ( my $error = $@ ) {
+    print STDERR ref $error ? "$error\n" : $error;
+    exit( ref $error && $error->isa('Agentic::Contract::Error') ? 1 : 2 );
+}
+
+exit $status;

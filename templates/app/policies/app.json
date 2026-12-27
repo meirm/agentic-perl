@@ -1,0 +1,32 @@
+{
+  "name": "app",
+  "version": 1,
+  "description": "Application policy template. Copy into policies/ and adjust the layers to the architecture in HOW.md.",
+  "rules": {
+    "string_eval": 1,
+    "symbolic_ref": 1,
+    "backtick": 1,
+    "shell_pipe_open": 1,
+    "two_arg_open": 1,
+    "system_exec": 1,
+    "goto": 1,
+    "tie": 1,
+    "dynamic_require": 1,
+    "format": 1,
+    "no_strict": 1,
+    "require_use": ["Agentic::Strict"],
+    "max_sub_lines": 30,
+    "max_complexity": 10,
+    "max_nesting": 3,
+    "max_file_lines": 300,
+    "forbid_modules": ["LWP", "HTTP::Tiny", "Net::*"],
+    "exclude_paths": ["lib/Agentic/*.pm", "bin/agentic-perl-lint", "bin/agentic-check"],
+    "layers": [
+      {
+        "path": "lib/App/Domain",
+        "may_use": ["App::Domain", "Types::Standard", "Type::Tiny"],
+        "forbid_modules": ["Agentic::Capability"]
+      }
+    ]
+  }
+}
