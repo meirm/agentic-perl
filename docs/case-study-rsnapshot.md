@@ -124,6 +124,54 @@ They are now three shapes (`executable`, `script`, `script_args`) in
   hint, the LVM script directives, `cmd_preexec` with arguments. The LVM
   command directives had no test coverage at all before this.
 
+## Complexity first (before the line-count split)
+
+The line split was going to move 5,348 lines of subroutines into ~20 modules.
+Before moving anything, the cyclomatic-complexity and nesting limits were
+applied to the monolith: moving a subroutine with complexity 159 does not make
+it understandable, it just moves the problem.
+
+| Subroutine | cc before | cc after | lines before | lines after |
+| --- | --- | --- | --- | --- |
+| `parse_config_file` | 159 | under limit | 844 | 165 |
+| `rsync_backup_point` | 86 | under limit | 402 | 100 |
+| `parse_backup_opts` | 44 | under limit | 230 | 40 |
+| `validate_config_file` | 41 | under limit | 233 | 74 |
+| `sync_cp_src_dest` | 41 | under limit | 220 | 90 |
+| `native_cp_al` | 40 | under limit | 213 | 101 |
+| `rotate_lowest_snapshots` | 37 | under limit | 211 | 55 |
+| `parse_cmd_line_opts` | 17 | under limit | 72 | 45 |
+
+The mechanics are the same every time: a dispatch table where the code was a
+chain of `if ($name eq ...)`, and one helper per phase where it was a long
+sequence (`_rsync_apply_point_opts`, `_cp_one_node`, `_rotate_lowest_oldest`,
+`_validate_no_create_root`, ...). `rsnapshot-program.pl` is 7,707 lines and 144
+subroutines; 9 subroutines are still above the complexity limit (`show_rsnapshot_diff`
+25, `_cfg_directive_backup` 28, `exec_backup_script` 28, `handle_interval` 24,
+`backup_lowest_interval` 22, `sync_rm_dest` 21, `copy_symlink` 18,
+`rotate_higher_interval` 18, `show_disk_usage` 18), and the size limits are
+untouched — that is what the module split is for.
+
+Three defects were found while doing it, none of them by reading the code:
+
+* **A swallowed closing brace.** One text splice left `_validate_destination_conflicts`
+  *defined inside* `validate_config_file`. That is legal Perl, the suite stayed
+  green, and only the metric revealed it (the parent's complexity stayed at 41).
+  `dev/check-structure` now fails the gate on any nested subroutine.
+* **Tables initialised after the program flow.** The lookup tables added by the
+  waves are file-scope `my` statements, and `rsnapshot-program.pl` runs its main
+  flow at line ~340 and exits. Five tables were therefore still empty when the
+  config was parsed: `-c` was ignored and per-backup-point options were
+  silently dropped. `dev/check-structure` now fails on any file-scope array or
+  hash initialised after the flow.
+* **A lost write-back.** `_rsync_apply_point_opts` replaced the long-args array
+  reference inside its own state hash instead of writing back to the caller, so
+  a backup point's `rsync_long_args`, `include=` and `exclude=` were parsed,
+  validated and dropped. Nothing in the suite covered per-backup-point options;
+  the new `t/backup_point_opts` (6 subtests) does.
+
+Suite at the end of this wave: 19 files, 78 subtests, all passing.
+
 ## What the guard rails actually caught
 
 | Event | Which rule | What it changed |
