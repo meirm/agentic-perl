@@ -94,9 +94,10 @@ lib/JobQ/Domain.pm:44: [ERROR] max_sub_lines: sub reconcile is 71 lines, limit i
 ```
 agentic-perl/
 ├── lib/Agentic/            Strict.pm  Contract.pm  Capability.pm  Architecture.pm
-├── bin/                    agentic-perl-lint   agentic-check   agentic-new
+├── bin/                    agentic-perl-lint   agentic-check   agentic-new   agentic-evaluate
+├── dev/                    code-spans (PPI token spans for safe rewrites)   check-structure
 ├── policies/               default.json  strict.json  self.json  README.md (rule reference)
-├── skills/                 agentic-perl/  perl-strict-conventions/   (agent skill files)
+├── skills/                 agentic-perl/  perl-strict-conventions/  agentic-perl-adoption/
 ├── templates/              a project skeleton: WHY.md, HOW.md, policy, lib, bin, t
 ├── examples/logstats/      working application: access-log summariser with contracts + capabilities
 ├── benchmarks/             three tasks x three conditions, harness, results
@@ -113,6 +114,7 @@ a subroutine may get, which modules a layer may use.
 See [`policies/README.md`](policies/README.md) for the full rule reference.
 
 ```sh
+agentic-evaluate --json ../some-perl-repo  # probe a candidate repo: verdict, violations, size plan
 agentic-perl-lint --policy strict          # or policies/strict.json
 agentic-perl-lint --policy strict --json   # machine-readable, for agents
 agentic-check --policy strict              # lint + prove -l t, one gate
@@ -132,6 +134,11 @@ the static policy and the test suite and prints `RESULT: VERIFIED` or
 * [`skills/perl-strict-conventions/SKILL.md`](skills/perl-strict-conventions/SKILL.md)
   — the same discipline written as human conventions, for projects where the
   modules are not installed.
+* [`skills/agentic-perl-adoption/SKILL.md`](skills/agentic-perl-adoption/SKILL.md)
+  — how to **evaluate a candidate repository** and onboard it wave by wave:
+  probe it with `agentic-evaluate`, build the safety net, ratchet the policy,
+  cut complexity before moving code, move families into modules, and the
+  tooling rules (token-aware rewrites, the `.gitignore` trap, gate checks).
 
 Pi loads them with `--skill skills/agentic-perl` or by copying the directory to
 `~/.pi/agent/skills/`.

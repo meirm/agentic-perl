@@ -1,0 +1,223 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin ();
+use lib "$FindBin::RealBin/../lib";
+
+use Getopt::Long qw(GetOptions);
+use File::Find qw(find);
+use Cwd qw(abs_path);
+use JSON::PP ();
+use POSIX qw(ceil);
+use Agentic::Architecture;
+
+our $VERSION = '0.01';
+
+my $json   = 0;
+my $policy = undef;
+my $help   = 0;
+
+GetOptions(
+    'json'     => \$json,
+    'policy=s' => \$policy,
+    'help|h'   => \$help,
+) or exit 2;
+
+if ( $help || !@ARGV ) {
+    print <<"USAGE";
+Usage: agentic-evaluate [--json] [--policy FILE] <repo-dir>
+
+Probes a Perl codebase and reports how far it is from the Agentic Perl
+profile: construct violations by rule, size and complexity offenders, and the
+number of modules the code would need at the 300-line limit.
+
+It changes nothing. Use it to decide whether a repository is a candidate and
+which wave of work to start with.
+
+Options:
+  --json           machine-readable output
+  --policy FILE    check with a specific policy instead of the built-in default
+USAGE
+    exit( $help ? 0 : 2 );
+}
+
+my $root = shift @ARGV;
+die "agentic-evaluate: '$root' is not a directory\n" unless -d $root;
+$root = abs_path($root) // $root;
+chdir $root or die "cannot chdir to $root: $!\n";
+
+my @files;
+find(
+    {
+        no_chdir => 1,
+        wanted   => sub {
+            my $f = $File::Find::name;
+            return unless -f $f;
+            return if $f =~ m{(?:^|/)\.git/};
+            return if $f =~ m{(?:^|/)(?:blib|_build|local|node_modules|autom4te\.cache)(?:/|$)};
+            return unless $f =~ /\.(?:pm|pl|t|psgi|cgi)\z/ || $f =~ m{^\./bin/};
+            push @files, $f;
+        },
+    },
+    '.'
+);
+
+my $arch = Agentic::Architecture->new(
+    policy => $policy // undef,
+);
+
+# construct bans first, metrics separately, so the report can say "the bans
+# already pass, the size limits are the work"
+my $bans = Agentic::Architecture->new(
+    policy => {
+        name  => 'evaluate',
+        rules => {
+            ( map { $_ => 1 } qw(string_eval symbolic_ref backtick shell_pipe_open two_arg_open
+                 system_exec goto tie dynamic_require format no_strict) ),
+            require_use    => [],
+            max_sub_lines  => 0,
+            max_complexity => 0,
+            max_nesting    => 0,
+            max_file_lines => 0,
+            forbid_modules => [],
+            layers         => [],
+            exclude_paths  => [],
+        },
+    },
+);
+
+my %by_rule;
+my ( $lines, $subs, $sub_lines ) = ( 0, 0, 0 );
+my @worst;
+my @big_files;
+my @sub_count_by_file;
+
+for my $file (@files) {
+    my $source = do { open my $fh, '<', $file or next; local $/; <$fh> };
+    next unless defined $source;
+
+    my $n_lines = ( () = $source =~ /\n/g );
+    $lines += $n_lines;
+    push @big_files, [ $file, $n_lines ] if $n_lines > 600;
+
+    for my $v ( $bans->check_file($file) ) {
+        $by_rule{ $v->{rule} }++;
+    }
+
+    require PPI;
+    my $doc = PPI::Document->new( \$source ) or next;
+    my @sub_nodes = @{ $doc->find('PPI::Statement::Sub') || [] };
+    $subs += scalar @sub_nodes;
+
+    # contract-defined subs (`fun name => ( ... );`) are not PPI::Statement::Sub
+    my @contract_subs;
+    my @src_lines = split /\n/, $source;
+    for my $i ( 0 .. $#src_lines ) {
+        next unless $src_lines[$i] =~ /^\s*(?:fun|method)\s+(\w+)\s*=>/;
+        my $name = $1;
+        my $end  = $i;
+        for my $j ( $i .. $#src_lines ) {
+            if ( $src_lines[$j] =~ /^\s*\);/ ) { $end = $j; last }
+            $end = $j;
+        }
+        push @contract_subs, [ $name, $i + 1, $end - $i + 1 ];
+    }
+
+    if ( @sub_nodes || @contract_subs ) {
+        my $sum = 0;
+        for my $sub (@sub_nodes) {
+            my @t = $sub->tokens;
+            my $len = @t ? $t[-1]->line_number - $sub->line_number + 1 : 0;
+            $sum += $len;
+            push @worst, [ $file, $sub->name // '<anon>', $len, $sub->line_number ] if $len > 60;
+        }
+        for my $cs (@contract_subs) {
+            $sum += $cs->[2];
+            push @worst, [ $file, $cs->[0], $cs->[2], $cs->[1] ] if $cs->[2] > 60;
+        }
+        $subs += scalar @contract_subs;
+        $sub_lines += $sum;
+        push @sub_count_by_file, [ $file, scalar(@sub_nodes) + scalar(@contract_subs), $sum ];
+    }
+}
+
+@worst = sort { $b->[2] <=> $a->[2] } @worst;
+@big_files = sort { $b->[1] <=> $a->[1] } @big_files;
+
+my @worst_top = @worst > 15 ? @worst[ 0 .. 14 ] : @worst;
+
+my $bans_total = 0;
+$bans_total += $_ for values %by_rule;
+
+my $report = {
+    root            => $root,
+    files           => scalar @files,
+    lines           => $lines,
+    subs            => $subs,
+    sub_lines       => $sub_lines,
+    violations      => \%by_rule,
+    violations_total => $bans_total,
+    worst_subs      => [ map { { file => $_->[0], name => $_->[1], lines => $_->[2], at => $_->[3] } } @worst_top ],
+    big_files       => [ map { { file => $_->[0], lines => $_->[1] } } @big_files ],
+    modules_needed  => ceil( $sub_lines / 300 ) || 0,
+    verdict         => verdict( $bans_total, $sub_lines, scalar @files ),
+};
+
+print JSON::PP->new->canonical->pretty->encode($report) if $json;
+print_report($report) unless $json;
+
+sub verdict {
+    my ( $bans_total, $sub_lines, $files ) = @_;
+
+    # a repository that fails the bans today cannot adopt a strict policy yet:
+    # start with a ratchet, whatever its size
+    return 'blocked: construct bans fail today' if $bans_total > 0;
+    return 'not a candidate: too small to matter' if $files < 3 && $sub_lines < 300;
+    return 'candidate: bans already pass; size work remains' if $sub_lines > 600;
+    return 'candidate: already close to the profile';
+}
+
+sub print_report {
+    my $r = shift;
+
+    printf "repository        %s\n", $r->{root};
+    printf "perl files        %d\n", $r->{files};
+    printf "lines             %d\n", $r->{lines};
+    printf "subroutines       %d (%.0f lines in total)\n", $r->{subs}, $r->{sub_lines};
+    printf "verdict           %s\n\n", $r->{verdict};
+
+    print "construct bans (agentic default profile)\n";
+    if ( $r->{violations_total} == 0 ) {
+        print "  none - a policy with every ban enabled can be adopted today\n\n";
+    }
+    else {
+        printf "  %-22s %d\n", $_, $r->{violations}{$_} for sort keys %{ $r->{violations} };
+        print "  -> start with a policy that only enforces what passes, then ratchet\n\n";
+    }
+
+    print "subroutines over 60 lines (first 15)\n";
+    if ( !@{ $r->{worst_subs} } ) {
+        print "  none\n\n";
+    }
+    else {
+        printf "  %5s  %-32s %s\n", 'lines', 'subroutine', 'file'
+            for (1) ;
+        for my $s ( @{ $r->{worst_subs} } ) {
+            printf "  %5d  %-32s %s:%d\n", $s->{lines}, $s->{name}, $s->{file}, $s->{at};
+        }
+        print "\n";
+    }
+
+    print "files over 600 lines\n";
+    if ( !@{ $r->{big_files} } ) {
+        print "  none\n\n";
+    }
+    else {
+        printf "  %5d  %s\n", $_->{lines}, $_->{file} for @{ $r->{big_files} };
+        print "\n";
+    }
+
+    printf "at the 300-line module limit: %d modules for %d lines of subroutines\n",
+        $r->{modules_needed}, $r->{sub_lines};
+    return;
+}
