@@ -145,12 +145,21 @@ it understandable, it just moves the problem.
 The mechanics are the same every time: a dispatch table where the code was a
 chain of `if ($name eq ...)`, and one helper per phase where it was a long
 sequence (`_rsync_apply_point_opts`, `_cp_one_node`, `_rotate_lowest_oldest`,
-`_validate_no_create_root`, ...). `rsnapshot-program.pl` is 7,707 lines and 144
-subroutines; 9 subroutines are still above the complexity limit (`show_rsnapshot_diff`
-25, `_cfg_directive_backup` 28, `exec_backup_script` 28, `handle_interval` 24,
-`backup_lowest_interval` 22, `sync_rm_dest` 21, `copy_symlink` 18,
-`rotate_higher_interval` 18, `show_disk_usage` 18), and the size limits are
-untouched — that is what the module split is for.
+`_validate_no_create_root`, ...). The wave was completed: all 9 remaining offenders went the same way
+(`_cfg_directive_backup` 28, `exec_backup_script` 28, `show_rsnapshot_diff` 25,
+`handle_interval` 24, `backup_lowest_interval` 22, `sync_rm_dest` 21,
+`copy_symlink` 18, `rotate_higher_interval` 18, `show_disk_usage` 18), and the
+deepest helpers were flattened with `_rotate_move` / `_rotate_remove` /
+`_rotate_cp_al`.
+
+Current state of `rsnapshot-program.pl`: **7,457 lines, 178 subroutines,
+0 subroutines over the complexity limit, 0 over the nesting limit, 13 over the
+60-line limit** (`parse_config_file` 165, `rsync_cleanup_after_native_cp_al`
+103, `native_cp_al` 101, `rsync_backup_point` 100, `_rsync_apply_source_kind`
+97, `upgrade_config_file` 83, `show_rsnapshot_diff` 83, `get_interval_data` 81,
+`write_upgraded_config_file` 75, `validate_config_file` 74, `file_diff` 69,
+`add_lockfile` 69, `wrap_cmd` 62). Those 13 are the module split's job, and
+nothing else is.
 
 Three defects were found while doing it, none of them by reading the code:
 
@@ -281,3 +290,11 @@ waves were driven by a number the tooling produced — 357 lines, 1,016 lines,
 the regression suite was still green, in seconds, without a human reading 7,853
 lines. That is the property an agent needs in order to be allowed to touch this
 kind of code.
+
+## Addendum: the structural checks earn their place
+
+The gate check added after the swallowed-brace accident caught a second one
+during this wave: `my @BACKUP_LVM_REQUIRED = qw(...)`, added next to its
+handler, was initialised *after* the program flow and therefore empty when a
+`backup vg/lv/...` point was validated. Nobody would have noticed without the
+check — the suite has no LVM configuration to exercise it.
